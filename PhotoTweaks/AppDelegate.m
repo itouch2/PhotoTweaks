@@ -35,7 +35,7 @@
     UIImage *image = [info objectForKey:UIImagePickerControllerOriginalImage];
     PhotoTweaksViewController *photoTweaksViewController = [[PhotoTweaksViewController alloc] initWithImage:image];
     photoTweaksViewController.delegate = self;
-    photoTweaksViewController.autoSaveToLibray = YES;
+    photoTweaksViewController.autoSaveToLibrary = YES;
     photoTweaksViewController.maxRotationAngle = M_PI_4;
     [picker pushViewController:photoTweaksViewController animated:YES];
 }

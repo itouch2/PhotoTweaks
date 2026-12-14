@@ -22,8 +22,16 @@
 
 /**
  Flag indicating whether the image cropped will be saved to photo library automatically. Defaults to YES.
+
+ The historical property name is misspelled. `autoSaveToLibrary` is the same flag;
+ existing callers can keep using `autoSaveToLibray`.
  */
 @property (nonatomic, assign) BOOL autoSaveToLibray;
+
+/**
+ Same flag as `autoSaveToLibray`. Prefer this spelling.
+ */
+@property (nonatomic, assign) BOOL autoSaveToLibrary;
 
 /**
  Max rotation angle
@@ -84,6 +92,10 @@
 
 /**
  Called on image cropped.
+
+ `croppedImage` is the region inside the crop rectangle, in source pixels
+ (`UIImage.size` times `scale`), including zoom. It is not stretched back out
+ to the full source width.
  */
 - (void)photoTweaksController:(PhotoTweaksViewController *)controller didFinishWithCroppedImage:(UIImage *)croppedImage;
 

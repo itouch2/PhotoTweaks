@@ -28,7 +28,7 @@
 	<string>Main</string>
 	<key>UIRequiredDeviceCapabilities</key>
 	<array>
-		<string>armv7</string>
+		<string>arm64</string>
 	</array>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
@@ -44,8 +44,8 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>PhotoTweaks needs to use Photo Library</string>
+	<string>PhotoTweaks uses your photo library so you can choose a photo to crop.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>PhotoTweaks needs to use Photo Library</string>
+	<string>PhotoTweaks saves the cropped photo to your library.</string>
 </dict>
 </plist>
