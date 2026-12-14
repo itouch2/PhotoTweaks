@@ -6,7 +6,7 @@ Pod::Spec.new do |spec|
   spec.authors          = {'Tu You' => 'yoututouch@gmail.com'}
   spec.summary          = 'Drag, Rotate, Scale and Crop.'
   spec.source           = {:git => 'https://github.com/itouch2/PhotoTweaks.git', :tag => '1.0.5'}
-  spec.source_files     = 'PhotoTweaks/PhotoTweaks/*.{h,m}'
+  spec.source_files     = 'PhotoTweaks/PhotoTweaks/*.{h,m,c}'
   spec.framework        = 'Foundation', 'CoreGraphics', 'UIKit'
   spec.requires_arc     = true
   spec.platform         = :ios, '12.0'

@@ -7,8 +7,20 @@
 //
 
 #import "PhotoTweakView.h"
+#import "PhotoTweaksCropMath.h"
 #import "UIColor+Tweak.h"
 #import <math.h>
+
+static PTRect PTRectFromCGRect(CGRect rect)
+{
+    PTRect value = {rect.origin.x, rect.origin.y, rect.size.width, rect.size.height};
+    return value;
+}
+
+static CGRect CGRectFromPTRect(PTRect rect)
+{
+    return CGRectMake(rect.x, rect.y, rect.width, rect.height);
+}
 
 const CGFloat kMaxRotationAngle = 0.5;
 static const NSUInteger kCropLines = 2;
@@ -152,6 +164,14 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
 @property (nonatomic, assign) BOOL cropLinesDismissed;
 @property (nonatomic, assign) BOOL gridLinesDismissed;
 
+/// Superview coordinates. Edges cannot be dragged outside this rect.
+@property (nonatomic, assign) CGRect maximumCropRect;
+
+- (void)updateCropLines:(BOOL)animate;
+- (void)updateGridLines:(BOOL)animate;
+- (void)dismissCropLines;
+- (void)dismissGridLines;
+
 @end
 
 @implementation CropView
@@ -218,6 +238,21 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
         [self addSubview:_lowerLeft];
     }
     return self;
+}
+
+- (void)layoutSubviews
+{
+    [super layoutSubviews];
+    // Corner views are created before the crop has its final size (popover,
+    // rotation, safe area). Position them from the current bounds instead of
+    // relying on autoresizing from a zero frame.
+    self.upperLeft.center = CGPointMake(kCropViewCornerLength / 2.0, kCropViewCornerLength / 2.0);
+    self.upperRight.center = CGPointMake(CGRectGetWidth(self.bounds) - kCropViewCornerLength / 2.0,
+                                         kCropViewCornerLength / 2.0);
+    self.lowerRight.center = CGPointMake(CGRectGetWidth(self.bounds) - kCropViewCornerLength / 2.0,
+                                        CGRectGetHeight(self.bounds) - kCropViewCornerLength / 2.0);
+    self.lowerLeft.center = CGPointMake(kCropViewCornerLength / 2.0,
+                                       CGRectGetHeight(self.bounds) - kCropViewCornerLength / 2.0);
 }
 
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event
@@ -292,7 +327,13 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
                 frame.size.height = location.y;
             }
         }
-        
+
+        // Stay inside the image canvas. Dragging an edge past it used to build
+        // an extreme aspect ratio; cropEnded then shrank every side to fit.
+        PTRect clamped = PhotoTweaksClampedCropFrame(PTRectFromCGRect(frame),
+                                                    PTRectFromCGRect(self.maximumCropRect),
+                                                    kMinimumCropArea);
+        frame = CGRectFromPTRect(clamped);
         self.frame = frame;
         
         // update crop lines
@@ -452,6 +493,10 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
 @property (nonatomic, assign) CGPoint originalPoint;
 @property (nonatomic, assign) CGFloat maxRotationAngle;
 
+@property (nonatomic, assign) CGSize appliedBoundsSize;
+@property (nonatomic, assign) UIEdgeInsets appliedSafeAreaInsets;
+@property (nonatomic, assign) BOOL isUpdatingGeometry;
+
 @end
 
 @implementation PhotoTweakView
@@ -460,27 +505,11 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
                         image:(UIImage *)image
              maxRotationAngle:(CGFloat)maxRotationAngle
 {
-    if (self = [super init]) {
-        
-        self.frame = frame;
-        
+    if (self = [super initWithFrame:frame]) {
         _image = image;
         _maxRotationAngle = maxRotationAngle;
-        
-        // scale the image
-        _maximumCanvasSize = CGSizeMake(kMaximumCanvasWidthRatio * self.frame.size.width,
-                                        kMaximumCanvasHeightRatio * self.frame.size.height - kCanvasHeaderHeigth);
-        
-        CGFloat scaleX = image.size.width / self.maximumCanvasSize.width;
-        CGFloat scaleY = image.size.height / self.maximumCanvasSize.height;
-        CGFloat scale = MAX(scaleX, scaleY);
-        CGRect bounds = CGRectMake(0, 0, image.size.width / scale, image.size.height / scale);
-        _originalSize = bounds.size;
-        
-        _centerY = self.maximumCanvasSize.height / 2 + kCanvasHeaderHeigth;
-        
-        _scrollView = [[PhotoScrollView alloc] initWithFrame:bounds];
-        _scrollView.center = CGPointMake(CGRectGetWidth(self.frame) / 2, self.centerY);
+
+        _scrollView = [[PhotoScrollView alloc] initWithFrame:CGRectZero];
         _scrollView.bounces = YES;
         _scrollView.layer.anchorPoint = CGPointMake(0.5, 0.5);
         _scrollView.alwaysBounceVertical = YES;
@@ -491,7 +520,7 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
         _scrollView.showsVerticalScrollIndicator = NO;
         _scrollView.showsHorizontalScrollIndicator = NO;
         _scrollView.clipsToBounds = NO;
-        _scrollView.contentSize = CGSizeMake(self.scrollView.bounds.size.width, self.scrollView.bounds.size.height);
+        _scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
         [self addSubview:_scrollView];
 #ifdef kInstruction
         _scrollView.layer.borderColor = [UIColor redColor].CGColor;
@@ -499,19 +528,17 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
         _scrollView.showsVerticalScrollIndicator = YES;
         _scrollView.showsHorizontalScrollIndicator = YES;
 #endif
-        
+
         _photoContentView = [[PhotoContentView alloc] initWithImage:image];
-        _photoContentView.frame = self.scrollView.bounds;
         _photoContentView.backgroundColor = [UIColor clearColor];
         _photoContentView.userInteractionEnabled = YES;
         _scrollView.photoContentView = self.photoContentView;
         [self.scrollView addSubview:_photoContentView];
-        
-        _cropView = [[CropView alloc] initWithFrame:self.scrollView.frame];
-        _cropView.center = self.scrollView.center;
+
+        _cropView = [[CropView alloc] initWithFrame:CGRectZero];
         _cropView.delegate = self;
         [self addSubview:_cropView];
-        
+
         UIColor *maskColor = [UIColor maskColor];
         _topMask = [UIView new];
         _topMask.backgroundColor = maskColor;
@@ -525,29 +552,148 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
         _rightMask = [UIView new];
         _rightMask.backgroundColor = maskColor;
         [self addSubview:_rightMask];
-        [self updateMasks:NO];
-        
+
         _slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 260, 20)];
-        _slider.center = CGPointMake(CGRectGetWidth(self.bounds) / 2, CGRectGetHeight(self.bounds) - 135);
         _slider.minimumValue = -self.maxRotationAngle;
         _slider.maximumValue = self.maxRotationAngle;
         [_slider addTarget:self action:@selector(sliderValueChanged:) forControlEvents:UIControlEventValueChanged];
         [_slider addTarget:self action:@selector(sliderTouchEnded:) forControlEvents:UIControlEventTouchUpInside];
+        [_slider addTarget:self action:@selector(sliderTouchEnded:) forControlEvents:UIControlEventTouchUpOutside];
         [self addSubview:_slider];
-        
+
         _resetBtn = [UIButton buttonWithType:UIButtonTypeCustom];
         _resetBtn.frame = CGRectMake(0, 0, 60, 20);
-        _resetBtn.center = CGPointMake(CGRectGetWidth(self.bounds) / 2, CGRectGetHeight(self.bounds) - 95);
         _resetBtn.titleLabel.font = [UIFont systemFontOfSize:14];
         [_resetBtn setTitleColor:[UIColor resetButtonColor] forState:UIControlStateNormal];
         [_resetBtn setTitleColor:[UIColor resetButtonHighlightedColor] forState:UIControlStateHighlighted];
         [_resetBtn setTitle:NSLocalizedStringFromTable(@"RESET", @"PhotoTweaks", nil) forState:UIControlStateNormal];
         [_resetBtn addTarget:self action:@selector(resetBtnTapped:) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_resetBtn];
-        
-        _originalPoint = [self convertPoint:self.scrollView.center toView:self];
+
+        self.isUpdatingGeometry = YES;
+        [self resetGeometryPreservingAngle:0];
+        self.isUpdatingGeometry = NO;
+        self.appliedBoundsSize = self.bounds.size;
+        self.appliedSafeAreaInsets = self.safeAreaInsets;
     }
     return self;
+}
+
+- (void)layoutSubviews
+{
+    [super layoutSubviews];
+
+    if (CGRectGetWidth(self.bounds) < 1.0 || CGRectGetHeight(self.bounds) < 1.0) {
+        return;
+    }
+
+    if (self.isUpdatingGeometry) {
+        return;
+    }
+
+    BOOL sizeChanged = !CGSizeEqualToSize(self.bounds.size, self.appliedBoundsSize);
+    BOOL insetsChanged = !UIEdgeInsetsEqualToEdgeInsets(self.safeAreaInsets, self.appliedSafeAreaInsets);
+    if (!sizeChanged && !insetsChanged) {
+        return;
+    }
+
+    BOOL geometryReady = self.appliedBoundsSize.width > 0.0 && self.originalSize.width > 0.0;
+    BOOL cropSizeChanged = fabs(self.cropView.bounds.size.width - self.originalSize.width) > 1.0 ||
+        fabs(self.cropView.bounds.size.height - self.originalSize.height) > 1.0;
+    BOOL userEdited = geometryReady && (self.manualZoomed || fabs(self.angle) > 0.001 || cropSizeChanged);
+
+    // Safe-area changes (notch, home indicator) only move the slider and reset
+    // button once the user has a crop in progress. A real size change — first
+    // layout inside a popover, or rotation — rebuilds the canvas. Building from
+    // viewDidLoad used the full-screen width before the popover had a size.
+    if (userEdited && !sizeChanged) {
+        self.appliedSafeAreaInsets = self.safeAreaInsets;
+        [self positionAccessoryControls];
+        return;
+    }
+
+    CGFloat preservedAngle = self.angle;
+    self.appliedBoundsSize = self.bounds.size;
+    self.appliedSafeAreaInsets = self.safeAreaInsets;
+    self.isUpdatingGeometry = YES;
+    [self resetGeometryPreservingAngle:preservedAngle];
+    self.isUpdatingGeometry = NO;
+}
+
+- (CGRect)canvasHostRect
+{
+    CGRect host = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
+    if (CGRectGetWidth(host) < 1.0 || CGRectGetHeight(host) < 1.0) {
+        return self.bounds;
+    }
+    return host;
+}
+
+- (void)positionAccessoryControls
+{
+    CGRect host = [self canvasHostRect];
+    CGFloat sliderWidth = MIN(260.0, MAX(120.0, CGRectGetWidth(host) - 40.0));
+    self.slider.bounds = CGRectMake(0, 0, sliderWidth, 20.0);
+    self.slider.center = CGPointMake(CGRectGetMidX(host), CGRectGetMaxY(host) - 135.0);
+    self.resetBtn.center = CGPointMake(CGRectGetMidX(host), CGRectGetMaxY(host) - 95.0);
+}
+
+- (void)resetGeometryPreservingAngle:(CGFloat)preservedAngle
+{
+    if (self.image == nil || self.image.size.width < 1.0 || self.image.size.height < 1.0 ||
+        CGRectGetWidth(self.bounds) < 1.0 || CGRectGetHeight(self.bounds) < 1.0) {
+        return;
+    }
+
+    CGRect host = [self canvasHostRect];
+    CGFloat canvasHeight = kMaximumCanvasHeightRatio * CGRectGetHeight(host) - kCanvasHeaderHeigth;
+    if (canvasHeight < 60.0) {
+        canvasHeight = CGRectGetHeight(host) * 0.5;
+    }
+    if (canvasHeight < 1.0) {
+        canvasHeight = 1.0;
+    }
+    self.maximumCanvasSize = CGSizeMake(MAX(1.0, kMaximumCanvasWidthRatio * CGRectGetWidth(host)), canvasHeight);
+
+    CGFloat scaleX = self.image.size.width / self.maximumCanvasSize.width;
+    CGFloat scaleY = self.image.size.height / self.maximumCanvasSize.height;
+    CGFloat scale = MAX(scaleX, scaleY);
+    if (scale < 0.01) {
+        scale = 1.0;
+    }
+    self.originalSize = CGSizeMake(self.image.size.width / scale, self.image.size.height / scale);
+    self.centerY = CGRectGetMinY(host) + kCanvasHeaderHeigth + self.maximumCanvasSize.height / 2.0;
+
+    self.manualZoomed = NO;
+    self.angle = 0;
+    self.scrollView.transform = CGAffineTransformIdentity;
+    self.scrollView.bounds = CGRectMake(0, 0, self.originalSize.width, self.originalSize.height);
+    self.scrollView.center = CGPointMake(CGRectGetMidX(host), self.centerY);
+    self.scrollView.minimumZoomScale = 1;
+    self.scrollView.zoomScale = 1;
+    self.scrollView.contentSize = self.scrollView.bounds.size;
+    self.scrollView.contentOffset = CGPointZero;
+
+    self.photoContentView.frame = self.scrollView.bounds;
+    self.cropView.bounds = CGRectMake(0, 0, self.originalSize.width, self.originalSize.height);
+    self.cropView.center = self.scrollView.center;
+    self.cropView.maximumCropRect = CGRectMake(CGRectGetMidX(host) - self.originalSize.width / 2.0,
+                                              self.centerY - self.originalSize.height / 2.0,
+                                              self.originalSize.width,
+                                              self.originalSize.height);
+
+    [self updateMasks:NO];
+    [self positionAccessoryControls];
+    self.originalPoint = [self convertPoint:self.scrollView.center toView:self];
+
+    if (fabs(preservedAngle) > 0.0001) {
+        CGFloat clamped = MIN(MAX(preservedAngle, -self.maxRotationAngle), self.maxRotationAngle);
+        self.slider.value = clamped;
+        [self sliderValueChanged:self.slider];
+        [self.cropView dismissGridLines];
+    } else {
+        self.slider.value = 0;
+    }
 }
 
 - (instancetype)initWithFrame:(CGRect)frame image:(UIImage *)image
@@ -586,9 +732,19 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
 
 - (void)cropEnded:(CropView *)cropView
 {
+    if (cropView.bounds.size.width < 1.0 || cropView.bounds.size.height < 1.0 ||
+        self.originalSize.width < 1.0 || self.originalSize.height < 1.0) {
+        return;
+    }
+
     CGFloat scaleX = self.originalSize.width / cropView.bounds.size.width;
     CGFloat scaleY = self.originalSize.height / cropView.bounds.size.height;
     CGFloat scale = MIN(scaleX, scaleY);
+    // Never shrink the crop to fit an edge the user dragged past the image.
+    // That path collapsed the whole rectangle, including down to a pixel.
+    if (scale < 1.0) {
+        scale = 1.0;
+    }
     
     // calculate the new bounds of crop view
     CGRect newCropBounds = CGRectMake(0, 0, scale * cropView.frame.size.width, scale * cropView.frame.size.height);
@@ -662,6 +818,9 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
     }
 }
 
+// Keeps the zoomed image covering the crop. Without this, rotation and zoom
+// can leave a gap between the photo and the crop edge (the content offset
+// sits past the start or end of the content).
 - (void)checkScrollViewContentOffset
 {
     self.scrollView.contentOffsetX = MAX(self.scrollView.contentOffset.x, 0);
@@ -723,23 +882,34 @@ typedef NS_ENUM(NSInteger, CropCornerType) {
         self.angle = 0;
         
         self.scrollView.transform = CGAffineTransformIdentity;
-        self.scrollView.center = CGPointMake(CGRectGetWidth(self.frame) / 2, self.centerY);
+        self.scrollView.center = CGPointMake(CGRectGetMidX([self canvasHostRect]), self.centerY);
         self.scrollView.bounds = CGRectMake(0, 0, self.originalSize.width, self.originalSize.height);
         self.scrollView.minimumZoomScale = 1;
         [self.scrollView setZoomScale:1 animated:NO];
         
+        self.cropView.bounds = CGRectMake(0, 0, self.originalSize.width, self.originalSize.height);
         self.cropView.center = self.scrollView.center;
+        self.scrollView.contentOffset = CGPointZero;
+        self.manualZoomed = NO;
         [self updateMasks:NO];
         
         [self.slider setValue:0 animated:YES];
+    } completion:^(BOOL finished) {
+        [self.cropView dismissCropLines];
+        [self.cropView dismissGridLines];
     }];
+}
+
+- (CGPoint)photoContentOffset
+{
+    return self.scrollView.contentOffset;
 }
 
 - (CGPoint)photoTranslation
 {
     CGRect rect = [self.photoContentView convertRect:self.photoContentView.bounds toView:self];
     CGPoint point = CGPointMake(rect.origin.x + rect.size.width / 2, rect.origin.y + rect.size.height / 2);
-    CGPoint zeroPoint = CGPointMake(CGRectGetWidth(self.frame) / 2, self.centerY);
+    CGPoint zeroPoint = self.cropView.center;
     return CGPointMake(point.x - zeroPoint.x, point.y - zeroPoint.y);
 }
 
